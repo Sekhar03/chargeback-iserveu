@@ -1686,13 +1686,13 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                         className="bg-white hover:bg-rose-50/30 transition-colors border-b border-gray-100 text-xs cursor-pointer group"
                       >
                         {/* Chargeback ID */}
-                        <td className="py-4 px-4 font-mono font-bold text-[#800000]">
+                        <td className="py-4 px-4 font-mono font-bold text-[#800000] whitespace-nowrap">
                           {r.id || `CB_${r.rrn.substring(0, 5)}`}
                         </td>
 
                         {/* Dispute Type */}
-                        <td className="py-4 px-4">
-                          <span className="bg-amber-50 text-amber-800 border border-amber-200 font-bold px-2.5 py-1 rounded-md text-[10px] uppercase">
+                        <td className="py-4 px-4 whitespace-nowrap">
+                          <span className="inline-flex items-center whitespace-nowrap bg-amber-50 text-amber-800 border border-amber-200 font-bold px-2.5 py-1 rounded-md text-[10px] uppercase">
                             {isPreArb ? "Pre-Arbitration" : "Chargeback"}
                           </span>
                         </td>
@@ -1749,17 +1749,17 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                         </td>
 
                         {/* Respond By */}
-                        <td className="py-4 px-4">
+                        <td className="py-4 px-4 whitespace-nowrap">
                           <div className="text-gray-700 font-mono mb-1">
                             {createdDate}
                           </div>
-                          <span className="bg-amber-50 text-amber-800 border border-amber-200 font-bold px-2 py-0.5 rounded text-[10px]">
+                          <span className="inline-block whitespace-nowrap bg-amber-50 text-amber-800 border border-amber-200 font-bold px-2 py-0.5 rounded text-[10px]">
                             {r.aging || `${(idx % 5) * 12 + 4}d left`}
                           </span>
                         </td>
 
                         {/* Amount */}
-                        <td className="py-4 px-4 font-bold text-gray-900 text-sm">
+                        <td className="py-4 px-4 font-bold text-gray-900 text-sm whitespace-nowrap">
                           ₹{" "}
                           {r.amount.toLocaleString("en-IN", {
                             minimumFractionDigits: 2,
