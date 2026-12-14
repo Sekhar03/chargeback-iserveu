@@ -1,5 +1,12 @@
 import React, { useState } from 'react';
-import { ActiveScreen, ChargebackRecord, UserProfile, UserType } from './types';
+import {
+  ActiveScreen,
+  ChargebackRecord,
+  ChargebackRecordStatus,
+  PartialAcceptDetails,
+  UserProfile,
+  UserType,
+} from './types';
 import { INITIAL_CHARGEBACKS } from './data/mockDisputes';
 import { Header } from './components/Header';
 import { Sidebar } from './components/Sidebar';
@@ -122,14 +129,9 @@ export default function App() {
 
   const handleUpdateStatus = (
     id: string,
-    status: 'New' | 'Accepted' | 'Rejected' | 'Pending' | 'Approved' | 'Under Review' | 'Raised' | 'Partially Accepted',
+    status: ChargebackRecordStatus,
     subStatus?: string,
-    partialDetails?: {
-      partialAmount?: number;
-      partialReason?: string;
-      partialEvidenceFiles?: string[];
-      partialEvidenceRemarks?: string;
-    }
+    partialDetails?: PartialAcceptDetails
   ) => {
     setChargebacks(prev =>
       prev.map(cb => {
@@ -142,7 +144,10 @@ export default function App() {
               partialAmount: partialDetails.partialAmount,
               partialReason: partialDetails.partialReason,
               partialEvidenceFiles: partialDetails.partialEvidenceFiles,
+              partialEvidenceDocuments: partialDetails.partialEvidenceDocuments,
               partialEvidenceRemarks: partialDetails.partialEvidenceRemarks,
+              partialAcceptedBy: partialDetails.partialAcceptedBy,
+              partialAcceptedAt: partialDetails.partialAcceptedAt,
             } : {}),
           };
         }

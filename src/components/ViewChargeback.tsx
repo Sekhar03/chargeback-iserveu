@@ -20,7 +20,14 @@ import {
   Upload,
   Percent,
 } from "lucide-react";
-import { ChargebackRecord, FilterParams, UserType } from "../types";
+import {
+  ChargebackRecord,
+  FilterParams,
+  PartialAcceptDetails,
+  SupportingDocument,
+  UpdateChargebackStatusFn,
+  UserType,
+} from "../types";
 import * as XLSX from "xlsx";
 import { PartialAcceptModal } from "./PartialAcceptModal";
 import { ViewPartialEvidenceModal } from "./ViewPartialEvidenceModal";
@@ -31,18 +38,7 @@ interface ViewChargebackProps {
   userType?: UserType;
   initialTab?: "Action Required" | "Review Required" | "Under Review" | "Closed" | "All Disputes";
   initialCardFilter?: string | null;
-  onUpdateStatus?: (
-    id: string,
-    status:
-      | "New"
-      | "Accepted"
-      | "Rejected"
-      | "Pending"
-      | "Approved"
-      | "Under Review"
-      | "Raised",
-    subStatus?: string,
-  ) => void;
+  onUpdateStatus?: UpdateChargebackStatusFn;
 }
 export const ViewChargeback: React.FC<ViewChargebackProps> = ({
   records,
@@ -185,26 +181,82 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
   const [partialModalRecord, setPartialModalRecord] = useState<ChargebackRecord | null>(null);
   // View Evidence Modal state
   const [viewEvidenceRecord, setViewEvidenceRecord] = useState<ChargebackRecord | null>(null);
+  // Partial Acceptance Success Summary state
+  const [partialSuccessSummary, setPartialSuccessSummary] = useState<{
+    record: ChargebackRecord;
+    details: PartialAcceptDetails;
+  } | null>(null);
+
+  const isPartialApproved = (r: ChargebackRecord) =>
+    r.status === "Partially Accepted" &&
+    Boolean(
+      r.subStatus &&
+        (r.subStatus.toLowerCase().includes("approved") ||
+          r.subStatus.toLowerCase().includes("settled"))
+    );
+
+  const isPartialPendingReview = (r: ChargebackRecord) =>
+    r.status === "Partially Accepted" && !isPartialApproved(r);
+
+  const downloadSupportingDoc = (
+    rec: ChargebackRecord,
+    fileNameOrDoc: string | SupportingDocument
+  ) => {
+    const doc: SupportingDocument =
+      typeof fileNameOrDoc === "string"
+        ? rec.partialEvidenceDocuments?.find((d) => d.name === fileNameOrDoc) || {
+            name: fileNameOrDoc,
+            size: 0,
+            type: "application/octet-stream",
+          }
+        : fileNameOrDoc;
+
+    if (doc.dataUrl) {
+      const a = document.createElement("a");
+      a.href = doc.dataUrl;
+      a.download = doc.name;
+      a.click();
+      return;
+    }
+
+    const total = rec.amount;
+    const partial = rec.partialAmount ?? 0;
+    const remaining = Math.max(0, Math.round((total - partial) * 100) / 100);
+    const summaryText = `Supporting Document: ${doc.name}\nDispute ID: ${rec.id}\nRRN: ${rec.rrn}\nTotal Amount: ₹${total}\nPartial Accepted Amount: ₹${partial}\nRetained Amount: ₹${remaining}\nReason: ${rec.partialReason || "N/A"}\nRemarks: ${rec.partialEvidenceRemarks || "N/A"}`;
+    const blob = new Blob([summaryText], { type: "text/plain" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = doc.name.endsWith(".pdf") ? doc.name.replace(/\.pdf$/i, ".txt") : doc.name;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const handleConfirmPartialAccept = (
     recordId: string,
-    details: {
-      partialAmount: number;
-      partialReason: string;
-      partialEvidenceFiles: string[];
-      partialEvidenceRemarks: string;
-    }
+    details: PartialAcceptDetails
   ) => {
+    const subStatusLabel =
+      userType === "admin"
+        ? "Partially Accepted - Approved by Admin"
+        : "Partially Accepted - Evidence Attached";
     if (onUpdateStatus) {
       onUpdateStatus(
         recordId,
         "Partially Accepted",
-        "Partially Accepted - Evidence Attached",
+        subStatusLabel,
         details
       );
     }
+    const targetRecord = records.find((r) => r.id === recordId);
+    if (targetRecord) {
+      setPartialSuccessSummary({
+        record: targetRecord,
+        details,
+      });
+    }
     setAdminActionSuccessToast(
-      `Dispute ${recordId} partially accepted for ₹${details.partialAmount.toLocaleString("en-IN")}. Reason & evidence recorded.`
+      `Dispute ${recordId} partially accepted for ₹${details.partialAmount.toLocaleString("en-IN")}. Reason & ${details.partialEvidenceFiles.length} supporting document(s) recorded.`
     );
     setTimeout(() => setAdminActionSuccessToast(null), 5000);
   };
@@ -337,7 +389,21 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
     });
 
     // Status-based events
-    if (record.status === "Accepted") {
+    if (record.status === "Partially Accepted" || record.partialAmount) {
+      const docsText =
+        record.partialEvidenceFiles && record.partialEvidenceFiles.length > 0
+          ? ` Supporting docs: ${record.partialEvidenceFiles.join(", ")}.`
+          : "";
+      list.unshift({
+        by: record.partialAcceptedBy === "admin" ? "nsdladmin" : "masteruser",
+        time: record.partialAcceptedAt
+          ? new Date(record.partialAcceptedAt).toLocaleString("en-IN", { hour12: true })
+          : "2026-07-28 11:05 AM",
+        title: `Partially Accepted (₹${(record.partialAmount || 0).toLocaleString("en-IN")})`,
+        remarks: `${record.partialReason || "Partial settlement recorded."}${docsText}`,
+        file: record.partialEvidenceFiles?.[0] || null,
+      });
+    } else if (record.status === "Accepted") {
       list.unshift({
         by: "masteruser",
         time: "2026-07-28 11:00 AM",
@@ -536,6 +602,12 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
           recordSub !== "merchant accepted"
         )
           return false;
+      } else if (ss.includes("partially")) {
+        if (
+          record.status !== "Partially Accepted" &&
+          !recordSub.includes("partially")
+        )
+          return false;
       } else {
         if (!recordSub.includes(ss)) return false;
       }
@@ -572,7 +644,8 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
         if (
           record.status === "Accepted" ||
           record.status === "Rejected" ||
-          record.status === "Approved"
+          record.status === "Approved" ||
+          isPartialApproved(record)
         )
           return false;
       } else if (merchantActiveTab === "Under Review") {
@@ -580,6 +653,7 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
           record.status !== "Pending" &&
           record.status !== "Under Review" &&
           record.status !== "Raised" &&
+          !isPartialPendingReview(record) &&
           record.subStatus !== "Evidence Submitted"
         )
           return false;
@@ -587,7 +661,8 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
         if (
           record.status !== "Accepted" &&
           record.status !== "Rejected" &&
-          record.status !== "Approved"
+          record.status !== "Approved" &&
+          !isPartialApproved(record)
         )
           return false;
       }
@@ -599,14 +674,14 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
       if (cardFilter === "due_tomorrow" && !(record.status === "New" && (idx % 4 === 1 || record.aging?.includes("tomorrow") || record.aging?.includes("2d")))) return false;
       if (cardFilter === "due_2_7" && !(record.status === "New" && (idx % 4 === 2 || record.aging?.includes("2 to 7") || record.aging?.includes("4d")))) return false;
       if (cardFilter === "resubmission" && !(record.subStatus === "Documents Required" || idx % 4 === 3)) return false;
-      if (cardFilter === "under_review_submitted" && !(record.subStatus === "Evidence Submitted" || record.status === "Pending")) return false;
+      if (cardFilter === "under_review_submitted" && !(record.subStatus === "Evidence Submitted" || record.status === "Pending" || isPartialPendingReview(record))) return false;
       if (cardFilter === "under_review_approved" && !(record.status === "Approved" || record.status === "Raised")) return false;
-      if (cardFilter === "under_review_total" && !(record.status === "Pending" || record.status === "Under Review" || record.status === "Raised")) return false;
-      if (cardFilter === "closed_won" && !(record.status === "Accepted" || record.status === "Approved" || record.subStatus?.toLowerCase().includes("won"))) return false;
+      if (cardFilter === "under_review_total" && !(record.status === "Pending" || record.status === "Under Review" || record.status === "Raised" || isPartialPendingReview(record))) return false;
+      if (cardFilter === "closed_won" && !(record.status === "Accepted" || record.status === "Approved" || isPartialApproved(record) || record.subStatus?.toLowerCase().includes("won"))) return false;
       if (cardFilter === "closed_lost" && !(record.status === "Rejected" || record.subStatus?.toLowerCase().includes("lost"))) return false;
-      if (cardFilter === "all_open" && !(record.status === "New" || record.status === "Pending" || record.status === "Under Review" || record.status === "Raised")) return false;
+      if (cardFilter === "all_open" && !(record.status === "New" || record.status === "Pending" || record.status === "Under Review" || record.status === "Raised" || isPartialPendingReview(record))) return false;
       if (cardFilter === "all_total") return true;
-      if (cardFilter === "all_closed" && !(record.status === "Accepted" || record.status === "Rejected" || record.status === "Approved")) return false;
+      if (cardFilter === "all_closed" && !(record.status === "Accepted" || record.status === "Rejected" || record.status === "Approved" || isPartialApproved(record))) return false;
     }
 
     return true;
@@ -622,18 +697,21 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
   const isReviewReqRec = (r: ChargebackRecord) =>
     r.status !== "Accepted" &&
     r.status !== "Rejected" &&
-    r.status !== "Approved";
+    r.status !== "Approved" &&
+    !isPartialApproved(r);
 
   const isUnderRevRec = (r: ChargebackRecord) =>
     r.status === "Pending" ||
     r.status === "Under Review" ||
     r.status === "Raised" ||
+    isPartialPendingReview(r) ||
     r.subStatus === "Evidence Submitted";
 
   const isClosedResRec = (r: ChargebackRecord) =>
     r.status === "Accepted" ||
     r.status === "Rejected" ||
-    r.status === "Approved";
+    r.status === "Approved" ||
+    isPartialApproved(r);
 
   const actionReqList = records.filter(isActionReqRec);
   const reviewReqList = records.filter(isReviewReqRec);
@@ -646,14 +724,14 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
   const resubmitList = actionReqList.filter((r, i) => i % 4 === 3 || r.subStatus === "Documents Required");
 
   const underReviewSubmittedList = underReviewList.filter(
-    (r) => r.subStatus === "Evidence Submitted" || r.status === "Pending"
+    (r) => r.subStatus === "Evidence Submitted" || r.status === "Pending" || isPartialPendingReview(r)
   );
   const underReviewApprovedList = underReviewList.filter(
     (r) => r.status === "Approved" || r.status === "Raised"
   );
 
   const closedWonList = closedList.filter(
-    (r) => r.status === "Accepted" || r.status === "Approved" || r.subStatus?.toLowerCase().includes("won")
+    (r) => r.status === "Accepted" || r.status === "Approved" || isPartialApproved(r) || r.subStatus?.toLowerCase().includes("won")
   );
   const closedLostList = closedList.filter(
     (r) => r.status === "Rejected" || r.subStatus?.toLowerCase().includes("lost")
@@ -665,14 +743,17 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
     let exportData;
     if (userType === "admin") {
       exportData = filteredRecords.map((r) => ({
-        "User ID": "2222257001642755",
-        "User Name": "masteruser",
+        "User ID": r.userId || "2222257001642755",
+        "User Name": r.userName || "masteruser",
         RRN: r.rrn,
         "Transaction ID": "530346139645447349",
-        Aging: "4 days",
+        Aging: r.aging || "4 days",
         Status: r.status,
         "Sub status": r.subStatus,
         "Transaction amount": `₹${r.amount}`,
+        "Partial Accepted Amount": r.partialAmount ? `₹${r.partialAmount}` : "-",
+        "Partial Reason": r.partialReason || "-",
+        "Supporting Documents": r.partialEvidenceFiles?.join(", ") || "-",
       }));
     } else {
       exportData = filteredRecords.map((r, idx) => {
@@ -697,6 +778,9 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
         row["Dispute Status"] = r.status;
         row["Respond By"] = "24h";
         row["Amount"] = `₹${r.amount}`;
+        row["Partial Accepted Amount"] = r.partialAmount ? `₹${r.partialAmount}` : "-";
+        row["Partial Reason"] = r.partialReason || "-";
+        row["Supporting Documents"] = r.partialEvidenceFiles?.join(", ") || "-";
         return row;
       });
     }
@@ -716,6 +800,8 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
       case "Accepted":
       case "ACCEPTED":
         return "bg-emerald-100 text-emerald-800 font-bold border-emerald-200";
+      case "Partially Accepted":
+        return "bg-amber-100 text-amber-800 font-bold border-amber-200";
       case "Approved":
         return "bg-emerald-100 text-emerald-800 font-bold border-emerald-200";
       case "Pending":
@@ -1286,6 +1372,7 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
               <option>Fraud Chargeback Raise</option>
               <option>Pre-Arbitration Raise</option>
               <option>Arbitration Raise</option>
+              <option value="Partially Accepted">Partially Accepted</option>
             </select>
           </div>
         </div>
@@ -1312,6 +1399,7 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                       <option>Under review - Evidence Submitted</option>
                       <option>Action Requied - Resubmit Evidence</option>
                       <option>Under Review - Approved and sent to Bank</option>
+                      <option>Partially Accepted</option>
                       <option>Won</option>
                       <option>Lost- Arbitration Decision</option>
                     </>
@@ -1327,6 +1415,7 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                       <option>Action Required - Pending Admin Review</option>
                       <option>Under Review - Resubmitted to Merchant</option>
                       <option>Under Review - Approved and sent to NPCI</option>
+                      <option>Partially Accepted</option>
                       <option>Won</option>
                       <option>Lost- Arbitration Decision</option>
                     </>
@@ -1653,7 +1742,7 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                               {r.status === "New"
                                 ? "Action Required"
                                 : r.status === "Partially Accepted"
-                                  ? `Partially Accepted (₹${(r.partialAmount || Math.round(r.amount / 2)).toLocaleString("en-IN")})`
+                                  ? `Partially Accepted (₹${(r.partialAmount ?? 0).toLocaleString("en-IN")})${r.partialEvidenceFiles?.length ? ` · ${r.partialEvidenceFiles.length} doc${r.partialEvidenceFiles.length > 1 ? "s" : ""}` : ""}`
                                   : r.subStatus || r.status}
                             </span>
                           </div>
@@ -1682,8 +1771,9 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                           {userType === "admin" ? (
                             (r.status === "New" ||
                               r.status === "Pending" ||
-                              r.status === "In Progress" ||
-                              r.status === "Partially Accepted" ||
+                              r.status === "Under Review" ||
+                              r.status === "Raised" ||
+                              isPartialPendingReview(r) ||
                               r.subStatus === "Evidence Submitted" ||
                               r.subStatus === "Chargeback New") ? (
                               <button
@@ -1804,8 +1894,13 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
             );
           };
           const canTakeAction =
-            (userType === "merchant" || userType === "partner") &&
-            isNewDisputeDetail(selectedRecord);
+            userType === "admin"
+              ? selectedRecord.status !== "Accepted" &&
+                selectedRecord.status !== "Rejected" &&
+                selectedRecord.status !== "Approved" &&
+                !isPartialApproved(selectedRecord)
+              : (userType === "merchant" || userType === "partner") &&
+                isNewDisputeDetail(selectedRecord);
           return (
             <div className="fixed inset-0 z-[100] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
               <div className="bg-white rounded-xl max-w-4xl w-full shadow-2xl border border-gray-100 flex flex-col max-h-[85vh] overflow-hidden animate-in zoom-in-95 duration-150">
@@ -1942,6 +2037,37 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                           {selectedRecord.status}
                         </span>
                       </div>
+                      {(selectedRecord.status === "Partially Accepted" ||
+                        Boolean(selectedRecord.partialAmount)) && (
+                        <div className="mt-3 p-3 bg-amber-50/80 border border-amber-200 rounded-lg space-y-1.5">
+                          <div className="flex justify-between items-center">
+                            <span className="text-[10px] font-bold uppercase text-amber-800">
+                              Partial Accepted
+                            </span>
+                            <span className="font-bold text-emerald-700">
+                              ₹{(selectedRecord.partialAmount ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                            </span>
+                          </div>
+                          {selectedRecord.partialReason && (
+                            <p className="text-[11px] text-gray-700 leading-snug">
+                              {selectedRecord.partialReason}
+                            </p>
+                          )}
+                          {selectedRecord.partialEvidenceFiles &&
+                            selectedRecord.partialEvidenceFiles.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setViewEvidenceRecord(selectedRecord)}
+                                className="text-[11px] font-bold text-[#800000] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Eye className="w-3 h-3" />
+                                <span>
+                                  View {selectedRecord.partialEvidenceFiles.length} Supporting Doc(s)
+                                </span>
+                              </button>
+                            )}
+                        </div>
+                      )}
                     </div>
                   </div>
                   {/* Right Panel: Timeline & Chat messages (lg:col-span-7) */}
@@ -2135,7 +2261,7 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                             Partial Accepted Amount:
                           </span>
                           <span className="font-bold text-amber-950 text-xs">
-                            ₹ {(actionRecord.partialAmount || Math.round(actionRecord.amount / 2)).toLocaleString("en-IN", {
+                            ₹ {(actionRecord.partialAmount ?? 0).toLocaleString("en-IN", {
                               minimumFractionDigits: 2,
                             })}
                           </span>
@@ -2143,7 +2269,7 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                         {actionRecord.partialReason && (
                           <div className="bg-amber-50/40 p-2.5 rounded-lg border border-amber-200/60 text-left">
                             <span className="text-[10px] uppercase font-bold text-amber-800 block mb-0.5">
-                              Merchant Justification:
+                              Partial Acceptance Reason:
                             </span>
                             <span className="text-xs text-gray-700 italic">
                               "{actionRecord.partialReason}"
@@ -2157,27 +2283,29 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                             className="text-xs font-bold text-[#800000] hover:text-[#600000] hover:underline flex items-center gap-1 cursor-pointer"
                           >
                             <Eye className="w-3.5 h-3.5" />
-                            <span>View Submitted Evidence</span>
+                            <span>
+                              View Supporting Documents ({actionRecord.partialEvidenceFiles?.length || 0})
+                            </span>
                           </button>
                         </div>
                       </div>
                     )}
                   </div>
                   <p className="text-xs text-gray-600 max-w-md mx-auto leading-relaxed">
-                    {(userType === "merchant" || userType === "partner") && actionRecord.status !== "Partially Accepted" ? (
+                    {actionRecord.status !== "Partially Accepted" ? (
                       <>
                         Please choose whether to <strong>Consider</strong> (Approve),{" "}
                         <strong>Partially Accept</strong>, or <strong>Decline</strong> this chargeback request.
                       </>
                     ) : (
                       <>
-                        Please choose whether to <strong>Consider</strong> (Approve) or{" "}
-                        <strong>Decline</strong> this chargeback request.
+                        Please choose whether to <strong>Approve Partial Settlement</strong> or{" "}
+                        <strong>Decline</strong> this partial chargeback request.
                       </>
                     )}
                   </p>
 
-                  {(userType === "merchant" || userType === "partner") && actionRecord.status !== "Partially Accepted" ? (
+                  {actionRecord.status !== "Partially Accepted" ? (
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 max-w-lg mx-auto pt-2">
                       <button
                         type="button"
@@ -2197,7 +2325,7 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                           setPartialModalRecord(rec);
                         }}
                         className="bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs py-3.5 px-3 rounded-xl transition-all cursor-pointer shadow-xs flex items-center justify-center gap-2"
-                        title="Partially accept with reason and evidence"
+                        title="Partially accept with amount, reason, and supporting documents"
                       >
                         <Percent className="w-4 h-4 shrink-0" />
                         <span>Partially Accept</span>
@@ -2220,7 +2348,7 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                         className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs py-3.5 px-4 rounded-xl transition-all cursor-pointer shadow-xs flex items-center justify-center gap-2"
                       >
                         <CheckCircle2 className="w-5 h-5" />
-                        <span>Consider</span>
+                        <span>Approve Partial</span>
                       </button>
 
                       <button
@@ -2245,7 +2373,7 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                   <div className="text-center space-y-2 max-w-sm">
                     <p className="text-sm font-semibold text-gray-800">
                       {actionRecord.status === "Partially Accepted"
-                        ? `Are you sure you want to approve the partial settlement of ₹${(actionRecord.partialAmount || Math.round(actionRecord.amount / 2)).toLocaleString('en-IN')}?`
+                        ? `Are you sure you want to approve the partial settlement of ₹${(actionRecord.partialAmount ?? 0).toLocaleString('en-IN')}?`
                         : "Are you sure you want to accept the chargeback?"}
                     </p>
                     <p className="text-xs text-gray-500 leading-relaxed">
@@ -2260,10 +2388,11 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                       type="button"
                       onClick={() => {
                         if (onUpdateStatus) {
+                          const isPartial = actionRecord.status === "Partially Accepted";
                           onUpdateStatus(
                             actionRecord.id,
-                            "Accepted",
-                            actionRecord.status === "Partially Accepted"
+                            isPartial ? "Partially Accepted" : "Accepted",
+                            isPartial
                               ? "Partial Settlement Approved"
                               : "Considered & Approved",
                           );
@@ -2278,7 +2407,11 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                       className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs px-8 py-3 rounded-xl shadow-md cursor-pointer transition-colors uppercase tracking-wider flex items-center gap-2"
                     >
                       <CheckCircle2 className="w-4 h-4" />
-                      <span>Yes, Consider & Approve</span>
+                      <span>
+                        {actionRecord.status === "Partially Accepted"
+                          ? "Yes, Approve Partial Settlement"
+                          : "Yes, Consider & Approve"}
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -2721,16 +2854,17 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                           : "•"}
                     </div>
                     <div
-                      className={`bg-white p-3 rounded-lg border shadow-2xs space-y-1.5 ${historyRecord.status === "Rejected" || historyRecord.status === "Declined" ? "border-red-200 bg-red-50/20" : historyRecord.status === "Accepted" ? "border-emerald-200 bg-emerald-50/20" : "border-amber-200"}`}
+                      className={`bg-white p-3 rounded-lg border shadow-2xs space-y-1.5 ${historyRecord.status === "Rejected" ? "border-red-200 bg-red-50/20" : historyRecord.status === "Accepted" ? "border-emerald-200 bg-emerald-50/20" : "border-amber-200"}`}
                     >
                       <div className="flex items-center justify-between">
                         <span className="font-bold text-gray-900 text-xs">
-                          {historyRecord.status === "Rejected" ||
-                          historyRecord.status === "Declined"
+                          {historyRecord.status === "Rejected"
                             ? "Admin Action: Dispute Declined"
                             : historyRecord.status === "Accepted"
                               ? "Admin Action: Considered & Approved"
-                              : "Admin Action Pending"}
+                              : historyRecord.status === "Partially Accepted"
+                                ? `Partial Chargeback Accepted (₹${(historyRecord.partialAmount ?? 0).toLocaleString("en-IN")})`
+                                : "Admin Action Pending"}
                         </span>
                         <span className="font-mono text-[10px] text-gray-500 font-semibold">
                           2026-07-28 11:22:45 AM
@@ -2742,14 +2876,31 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                         </span>
                         <span>•</span>
                         <span
-                          className={`font-bold ${historyRecord.status === "Rejected" || historyRecord.status === "Declined" ? "text-red-700" : "text-emerald-700"}`}
+                          className={`font-bold ${historyRecord.status === "Rejected" ? "text-red-700" : historyRecord.status === "Partially Accepted" ? "text-amber-700" : "text-emerald-700"}`}
                         >
                           Status: {historyRecord.status}
                         </span>
                       </div>
+                      {/* PARTIAL ACCEPTANCE DETAILS */}
+                      {(historyRecord.status === "Partially Accepted" ||
+                        Boolean(historyRecord.partialAmount)) && (
+                        <div className="bg-amber-50 border border-amber-200/80 rounded-lg p-2.5 mt-2 space-y-1">
+                          <span className="font-bold text-amber-900 block text-[10px] uppercase tracking-wider">
+                            Partial Settlement (₹{(historyRecord.partialAmount ?? 0).toLocaleString("en-IN")}):
+                          </span>
+                          <p className="text-amber-950 font-medium text-[11px] leading-relaxed">
+                            {historyRecord.partialReason || "Partial settlement recorded."}
+                          </p>
+                          {historyRecord.partialEvidenceFiles &&
+                            historyRecord.partialEvidenceFiles.length > 0 && (
+                              <p className="text-[10px] text-amber-800 font-mono">
+                                Docs: {historyRecord.partialEvidenceFiles.join(", ")}
+                              </p>
+                            )}
+                        </div>
+                      )}
                       {/* REJECTION REMARK DISPLAYED PROMINENTLY */}
                       {(historyRecord.status === "Rejected" ||
-                        historyRecord.status === "Declined" ||
                         historyRecord.remarks) && (
                         <div className="bg-red-50 border border-red-200/80 rounded-lg p-2.5 mt-2 space-y-1">
                           <span className="font-bold text-red-900 block text-[10px] uppercase tracking-wider">
@@ -2825,6 +2976,22 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                   status is under evaluation.
                 </p>
               </div>
+              {remarksRecord.status === "Partially Accepted" && (
+                <div className="bg-amber-50 p-3 rounded border border-amber-200 space-y-1">
+                  <span className="font-bold text-amber-900 block">
+                    Partial Acceptance (₹{(remarksRecord.partialAmount ?? 0).toLocaleString("en-IN")}):
+                  </span>
+                  <p className="text-amber-800">
+                    {remarksRecord.partialReason || "Partial settlement recorded."}
+                  </p>
+                  {remarksRecord.partialEvidenceFiles &&
+                    remarksRecord.partialEvidenceFiles.length > 0 && (
+                      <p className="text-[11px] text-amber-900 font-mono">
+                        Supporting Docs: {remarksRecord.partialEvidenceFiles.join(", ")}
+                      </p>
+                    )}
+                </div>
+              )}
               {remarksRecord.status === "Accepted" && (
                 <div className="bg-emerald-50 p-3 rounded border border-emerald-100">
                   <span className="font-bold text-emerald-800 block mb-1">
@@ -2968,30 +3135,45 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                       className="w-full border border-gray-300 rounded-lg p-2 text-xs focus:outline-none focus:border-[#800000]"
                     />
                   </div>
-                  <div className="flex items-center justify-end gap-3 pt-2">
-                    <button
-                      type="button"
-                      onClick={() => setMerchantModalStep("initial")}
-                      className="border border-gray-300 hover:bg-gray-100 text-gray-700 font-bold text-xs px-5 py-2 rounded-lg cursor-pointer transition-all"
-                    >
-                      Cancel
-                    </button>
+                  <div className="flex items-center justify-between gap-3 pt-2">
                     <button
                       type="button"
                       onClick={() => {
-                        if (onUpdateStatus) {
-                          onUpdateStatus(
-                            merchantModalRecord.id,
-                            "Accepted",
-                            "Merchant Accepted",
-                          );
-                        }
-                        setMerchantModalStep("success_accepted");
+                        const rec = merchantModalRecord;
+                        setMerchantModalRecord(null);
+                        setMerchantModalStep(null);
+                        setPartialModalRecord(rec);
                       }}
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-6 py-2 rounded-lg cursor-pointer transition-colors"
+                      className="text-xs font-bold text-amber-700 hover:text-amber-900 hover:underline cursor-pointer flex items-center gap-1"
                     >
-                      Accept Dispute
+                      <Percent className="w-3.5 h-3.5" />
+                      <span>Partially Accept Instead</span>
                     </button>
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setMerchantModalStep("initial")}
+                        className="border border-gray-300 hover:bg-gray-100 text-gray-700 font-bold text-xs px-5 py-2 rounded-lg cursor-pointer transition-all"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onUpdateStatus) {
+                            onUpdateStatus(
+                              merchantModalRecord.id,
+                              "Accepted",
+                              "Merchant Accepted",
+                            );
+                          }
+                          setMerchantModalStep("success_accepted");
+                        }}
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs px-6 py-2 rounded-lg cursor-pointer transition-colors"
+                      >
+                        Accept Dispute
+                      </button>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -3808,10 +3990,20 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                   {/* Partial Acceptance Details & Evidence Section if present */}
                   {(detailsModalRecord.status === "Partially Accepted" || detailsModalRecord.partialAmount) && (
                     <div className="space-y-2">
-                      <h4 className="font-bold text-amber-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
-                        <span className="w-1.5 h-3 bg-amber-600 rounded-full inline-block"></span>
-                        Partial Acceptance Resolution & Evidence
-                      </h4>
+                      <div className="flex items-center justify-between">
+                        <h4 className="font-bold text-amber-900 uppercase tracking-wider text-[11px] flex items-center gap-1.5">
+                          <span className="w-1.5 h-3 bg-amber-600 rounded-full inline-block"></span>
+                          Partial Acceptance Resolution & Supporting Documents
+                        </h4>
+                        <button
+                          type="button"
+                          onClick={() => setViewEvidenceRecord(detailsModalRecord)}
+                          className="text-[11px] font-bold text-[#800000] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>View Evidence Modal</span>
+                        </button>
+                      </div>
                       <div className="bg-amber-50/80 border border-amber-300 rounded-xl p-4 space-y-3">
                         <div className="grid grid-cols-2 gap-3 pb-2 border-b border-amber-200">
                           <div>
@@ -3819,7 +4011,7 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                               Accepted Partial Refund
                             </span>
                             <span className="font-bold text-emerald-700 text-sm">
-                              ₹ {(detailsModalRecord.partialAmount || Math.round(detailsModalRecord.amount / 2)).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                              ₹ {(detailsModalRecord.partialAmount ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                             </span>
                           </div>
                           <div>
@@ -3827,33 +4019,38 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                               Retained Merchant Balance
                             </span>
                             <span className="font-bold text-amber-900 text-sm">
-                              ₹ {(detailsModalRecord.amount - (detailsModalRecord.partialAmount || Math.round(detailsModalRecord.amount / 2))).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                              ₹ {Math.max(0, detailsModalRecord.amount - (detailsModalRecord.partialAmount ?? 0)).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
                             </span>
                           </div>
                         </div>
 
                         <div>
                           <span className="font-bold text-amber-900 block text-[11px] mb-0.5">
-                            Mandatory Partial Reason:
+                            Partial Acceptance Reason:
                           </span>
                           <p className="text-gray-800 font-medium">
-                            {detailsModalRecord.partialReason || "Customer agreed to accept partial refund settlement for verified delivered services."}
+                            {detailsModalRecord.partialReason || "No reason recorded."}
                           </p>
                         </div>
 
                         {detailsModalRecord.partialEvidenceFiles && detailsModalRecord.partialEvidenceFiles.length > 0 && (
-                          <div className="pt-2 border-t border-amber-200 space-y-1">
+                          <div className="pt-2 border-t border-amber-200 space-y-1.5">
                             <span className="font-bold text-amber-900 block text-[11px]">
-                              Evidence Attached ({detailsModalRecord.partialEvidenceFiles.length}):
+                              Supporting Documents ({detailsModalRecord.partialEvidenceFiles.length}):
                             </span>
                             <div className="flex flex-wrap gap-2">
                               {detailsModalRecord.partialEvidenceFiles.map((file, fIdx) => (
-                                <span
+                                <button
                                   key={fIdx}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 bg-white border border-amber-300 rounded-lg text-[11px] font-semibold text-gray-800"
+                                  type="button"
+                                  onClick={() => downloadSupportingDoc(detailsModalRecord, file)}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white hover:bg-amber-100 border border-amber-300 rounded-lg text-[11px] font-semibold text-gray-800 cursor-pointer transition-colors"
+                                  title="Download supporting document"
                                 >
-                                  📄 {file}
-                                </span>
+                                  <FileText className="w-3.5 h-3.5 text-amber-700" />
+                                  <span>{file}</span>
+                                  <Download className="w-3 h-3 text-amber-800" />
+                                </button>
                               ))}
                             </div>
                           </div>
@@ -3989,10 +4186,10 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                 </div>
                 {/* Footer */}
                 <div className="border-t border-gray-100 bg-gray-50 px-6 py-3 flex justify-between items-center">
-                  {userType === "merchant" &&
-                  (detailsModalRecord.status === "New" ||
+                  {(detailsModalRecord.status === "New" ||
                     detailsModalRecord.status === "Pending" ||
-                    detailsModalRecord.status === "Under Review") ? (
+                    detailsModalRecord.status === "Under Review" ||
+                    detailsModalRecord.status === "Raised") ? (
                     <button
                       type="button"
                       onClick={() => {
@@ -4266,7 +4463,9 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                 </div>
                 <div className="space-y-1">
                   <h3 className="text-lg font-bold text-gray-900">
-                    Dispute Considered & Approved!
+                    {actionSuccessModal.record.status === "Partially Accepted"
+                      ? "Partial Settlement Approved!"
+                      : "Dispute Considered & Approved!"}
                   </h3>
                   <p className="text-xs text-gray-500 font-mono">
                     RRN: {actionSuccessModal.record.rrn} | Txn ID:{" "}
@@ -4276,11 +4475,17 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
                 <div className="bg-emerald-50/80 border border-emerald-200 rounded-xl p-3 text-xs text-emerald-900 text-left space-y-1">
                   <p className="font-semibold flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block"></span>
-                    Status updated to: <strong>Accepted / Considered</strong>
+                    Status updated to:{" "}
+                    <strong>
+                      {actionSuccessModal.record.status === "Partially Accepted"
+                        ? `Partially Accepted (₹${(actionSuccessModal.record.partialAmount ?? 0).toLocaleString("en-IN")})`
+                        : "Accepted / Considered"}
+                    </strong>
                   </p>
                   <p className="text-[11px] text-emerald-800 leading-relaxed">
-                    The dispute has been successfully approved by Admin. Refund
-                    processing and settlement adjustments have been queued.
+                    {actionSuccessModal.record.status === "Partially Accepted"
+                      ? "The partial settlement has been approved by Admin. Partial refund processing and balance retention have been recorded."
+                      : "The dispute has been successfully approved by Admin. Refund processing and settlement adjustments have been queued."}
                   </p>
                 </div>
               </>
@@ -4347,6 +4552,72 @@ export const ViewChargeback: React.FC<ViewChargebackProps> = ({
         onConfirm={handleConfirmPartialAccept}
         userType={userType}
       />
+
+      {/* Partial Acceptance Confirmation Summary Modal */}
+      {partialSuccessSummary && (
+        <div className="fixed inset-0 z-[140] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-2xl border border-gray-100 space-y-4 animate-in zoom-in-95 duration-150">
+            <div className="text-center space-y-2">
+              <div className="w-14 h-14 bg-amber-100 text-amber-700 rounded-full flex items-center justify-center mx-auto shadow-inner">
+                <CheckCircle2 className="w-8 h-8" />
+              </div>
+              <h3 className="text-lg font-bold text-gray-900">
+                Partial Chargeback Accepted!
+              </h3>
+              <p className="text-xs text-gray-500 font-mono">
+                Dispute ID: {partialSuccessSummary.record.id} | RRN: {partialSuccessSummary.record.rrn}
+              </p>
+            </div>
+
+            <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-4 text-xs space-y-2.5">
+              <div className="flex justify-between">
+                <span className="text-gray-600 font-medium">Partial Accepted Amount:</span>
+                <span className="font-bold text-emerald-700">
+                  ₹{partialSuccessSummary.details.partialAmount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-gray-600 font-medium">Retained Balance:</span>
+                <span className="font-bold text-amber-900">
+                  ₹{Math.max(0, partialSuccessSummary.record.amount - partialSuccessSummary.details.partialAmount).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                </span>
+              </div>
+              <div className="border-t border-amber-200 pt-2">
+                <span className="text-[10px] uppercase font-bold text-amber-900 block mb-0.5">
+                  Reason:
+                </span>
+                <p className="text-gray-800 font-medium">
+                  {partialSuccessSummary.details.partialReason}
+                </p>
+              </div>
+              <div className="border-t border-amber-200 pt-2">
+                <span className="text-[10px] uppercase font-bold text-amber-900 block mb-1">
+                  Supporting Documents ({partialSuccessSummary.details.partialEvidenceFiles.length}):
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {partialSuccessSummary.details.partialEvidenceFiles.map((file, idx) => (
+                    <span
+                      key={idx}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 bg-white border border-amber-300 rounded text-[11px] font-semibold text-gray-800"
+                    >
+                      <FileText className="w-3 h-3 text-amber-700" />
+                      {file}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setPartialSuccessSummary(null)}
+              className="w-full bg-[#800000] hover:bg-[#680000] text-white font-bold text-xs py-3 rounded-xl shadow-md transition-colors uppercase tracking-wider cursor-pointer"
+            >
+              Done & Close
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* View Partial Evidence Modal */}
       <ViewPartialEvidenceModal

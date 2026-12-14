@@ -28,6 +28,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateTab,
   onSelectRecord,
 }) => {
+  const isPartialApproved = (r: ChargebackRecord) =>
+    r.status === "Partially Accepted" &&
+    Boolean(
+      r.subStatus &&
+        (r.subStatus.toLowerCase().includes("approved") ||
+          r.subStatus.toLowerCase().includes("settled"))
+    );
+
+  const isPartialPendingReview = (r: ChargebackRecord) =>
+    r.status === "Partially Accepted" && !isPartialApproved(r);
+
   // Compute actual counts and amounts synced directly with records array
   const isActionReq = (r: ChargebackRecord) =>
     r.status === "New" ||
@@ -38,26 +49,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const isReviewReq = (r: ChargebackRecord) =>
     r.status !== "Accepted" &&
-    r.status !== "Partially Accepted" &&
     r.status !== "Rejected" &&
-    r.status !== "Approved";
+    r.status !== "Approved" &&
+    !isPartialApproved(r);
 
   const isUnderRev = (r: ChargebackRecord) =>
     r.status === "Pending" ||
     r.status === "Under Review" ||
     r.status === "Raised" ||
+    isPartialPendingReview(r) ||
     r.subStatus === "Evidence Submitted" ||
     (r.subStatus && r.subStatus.toLowerCase().includes("under review")) ||
     (r.subStatus && r.subStatus.toLowerCase().includes("in progress"));
 
   const isClosedRes = (r: ChargebackRecord) =>
     r.status === "Accepted" ||
-    r.status === "Partially Accepted" ||
+    isPartialApproved(r) ||
     r.status === "Rejected" ||
     r.status === "Approved" ||
     (r.subStatus && r.subStatus.toLowerCase().includes("won")) ||
     (r.subStatus && r.subStatus.toLowerCase().includes("lost")) ||
-    (r.subStatus && r.subStatus.toLowerCase().includes("partially")) ||
     r.subStatus === "Merchant Accepted";
 
   const actionReqList = records.filter(isActionReq);
@@ -431,7 +442,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <span className={`w-1.5 h-1.5 rounded-full ${
                         isActionReq(record) ? "bg-rose-600" : isUnderRev(record) ? "bg-amber-500" : "bg-emerald-600"
                       }`} />
-                      {record.status === "New" ? "Action Required" : record.subStatus || record.status}
+                      {record.status === "New"
+                        ? "Action Required"
+                        : record.status === "Partially Accepted"
+                          ? `Partially Accepted (₹${(record.partialAmount || 0).toLocaleString('en-IN')})`
+                          : record.subStatus || record.status}
                     </span>
                   </td>
                   <td className="py-3.5 px-4 text-right font-bold text-gray-900">

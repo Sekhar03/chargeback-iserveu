@@ -12,6 +12,41 @@ export type ChargebackStatus = 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED' | 'UN
 
 export type ChargebackSubStatus = 'ALL' | 'PRE_ARBITRATION' | 'MERCHANT_ACCEPTED' | 'DOCUMENTS_REQUIRED' | 'BANK_PROCESSING' | 'RESOLVED';
 
+export type ChargebackRecordStatus =
+  | 'New'
+  | 'Accepted'
+  | 'Rejected'
+  | 'Pending'
+  | 'Approved'
+  | 'Under Review'
+  | 'Raised'
+  | 'Partially Accepted';
+
+export interface SupportingDocument {
+  name: string;
+  size: number;
+  type: string;
+  dataUrl?: string;
+  uploadedAt?: string;
+}
+
+export interface PartialAcceptDetails {
+  partialAmount: number;
+  partialReason: string;
+  partialEvidenceFiles: string[];
+  partialEvidenceDocuments?: SupportingDocument[];
+  partialEvidenceRemarks: string;
+  partialAcceptedBy?: UserType;
+  partialAcceptedAt?: string;
+}
+
+export type UpdateChargebackStatusFn = (
+  id: string,
+  status: ChargebackRecordStatus,
+  subStatus?: string,
+  partialDetails?: PartialAcceptDetails
+) => void;
+
 export interface ChargebackRecord {
   id: string;
   rrn: string;
@@ -22,16 +57,22 @@ export interface ChargebackRecord {
   amount: number;
   reasonCode: string;
   reasonDescription: string;
-  status: 'Pending' | 'Approved' | 'Rejected' | 'Under Review' | 'Raised' | 'New' | 'Accepted' | 'Partially Accepted';
+  status: ChargebackRecordStatus;
   subStatus: 'Pre-Arbitration' | 'Merchant Accepted' | 'Documents Required' | 'Bank Processing' | 'Resolved' | 'Action Pending' | 'Partially Accepted' | string;
-  cardNetwork: 'UPI';
+  cardNetwork: 'UPI' | 'RuPay';
   terminalId: string;
   customerMobile: string;
   partialAmount?: number;
   partialReason?: string;
   partialEvidenceFiles?: string[];
+  partialEvidenceDocuments?: SupportingDocument[];
   partialEvidenceRemarks?: string;
+  partialAcceptedBy?: UserType;
+  partialAcceptedAt?: string;
   aging?: string;
+  remarks?: string;
+  userId?: string;
+  userName?: string;
 }
 
 export interface FilterParams {

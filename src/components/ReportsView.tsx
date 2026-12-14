@@ -4,21 +4,11 @@ import {
   FileText, 
   RefreshCw 
 } from 'lucide-react';
-import { ChargebackRecord, UserType } from '../types';
+import { ChargebackRecord, UpdateChargebackStatusFn, UserType } from '../types';
 
 interface ReportsViewProps {
   records?: ChargebackRecord[];
-  onUpdateStatus?: (
-    id: string,
-    status: 'New' | 'Accepted' | 'Rejected' | 'Pending' | 'Approved' | 'Under Review' | 'Raised' | 'Partially Accepted',
-    subStatus?: string,
-    partialDetails?: {
-      partialAmount?: number;
-      partialReason?: string;
-      partialEvidenceFiles?: string[];
-      partialEvidenceRemarks?: string;
-    }
-  ) => void;
+  onUpdateStatus?: UpdateChargebackStatusFn;
   userType?: UserType;
 }
 
